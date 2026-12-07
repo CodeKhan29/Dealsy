@@ -1,7 +1,7 @@
 name: Post deals
 on:
   schedule:
-     - cron: "*/10 * * * *"   # every 10 minutes  workflow_dispatch:
+    - cron: "*/10 * * * *"   # every 10 minutes
 permissions:
   contents: write
 concurrency: deals
