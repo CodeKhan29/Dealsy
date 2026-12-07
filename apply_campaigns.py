@@ -19,8 +19,10 @@ def call(url, data=None):
 
 
 def main():
+    countries = call(BASE.replace("/campaigns", "/countries"))["data"]
+    india = next(c["id"] for c in countries if c["iso"] == "IN")
     for store in STORES:
-        query = urllib.parse.urlencode({"q": store, "per_page": 100})
+        query = urllib.parse.urlencode({"q": store, "per_page": 100, "country_id": india})
         found = call(f"{BASE}?{query}")["data"]
         if not found:
             print(f"{store}: no campaign found")
