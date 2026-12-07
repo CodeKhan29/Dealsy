@@ -14,6 +14,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 MAX_POSTS = 1            # posts per run
 MIN_PERCENT_OFF = 0      # skip offers with a known discount below this
 KEYWORDS = []            # e.g. ["headphone", "shoes"]; empty = everything
+CATEGORIES = ["Health & Beauty"]   # exact category names; empty = all
 DISCLOSURE = "Affiliate link: we may earn a commission."
 
 
@@ -38,6 +39,9 @@ def wanted(offer, posted, today):
         return False
     percent = offer.get("percent_off")
     if percent is not None and float(percent) < MIN_PERCENT_OFF:
+        return False
+    names = {c["name"].lower() for c in offer.get("categories") or []}
+    if CATEGORIES and not names & {c.lower() for c in CATEGORIES}:
         return False
     text = f"{offer.get('title', '')} {offer.get('campaign_name', '')}".lower()
     return not KEYWORDS or any(word.lower() in text for word in KEYWORDS)
@@ -86,6 +90,7 @@ def main():
     chat_id = os.environ["TELEGRAM_CHANNEL"]
     posted = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else []
     today = datetime.now(IST).date().isoformat()
+    print("Categories:", sorted({c["name"] for o in fetch_offers(api_key) for c in o.get("categories") or []}))
 
     allowed = allowed_campaigns(api_key)
     fresh = [o for o in fetch_offers(api_key)
