@@ -1,0 +1,190 @@
+"""Reposts deals from a partner's public channel (with their permission) using your affiliate links."""
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+SOURCE = "PUT_CHANNEL_USERNAME_HERE"   # without @
+MAX_POSTS = 3                          # per run
+STATE_FILE = Path("copy_state.json")
+DISCLOSURE = "Affiliate link: we may earn a commission."
+STORES = ["amazon.in", "flipkart.com", "myntra.com", "ajio.com", "nykaa.com",
+          "nykaafashion.com", "meesho.com", "tatacliq.com", "croma.com"]
+SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in", "bit.ly",
+              "cutt.ly", "tinyurl.com", "clnk.in", "linksredirect.com", "ekaro.in", "bitli.in"]
+THEIR_TAGS = {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_", "affid", "affextparam1",
+              "affextparam2", "affiliate_id", "aff_id", "subid", "clickid"}
+URL_RE = re.compile(r"https?://\S+")
+PRICE_RE = re.compile(r"₹|\bRs\.?\s?\d|\bINR\b|@\s?\d{2,}", re.I)
+
+
+class ChannelPage(HTMLParser):
+    """Collects posts (id, text, links, photo) from https://t.me/s/<channel>."""
+
+    def __init__(self):
+        super().__init__()
+        self.posts, self.depth = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        classes = (a.get("class") or "").split()
+        if a.get("data-post"):
+            self.posts.append({"id": int(a["data-post"].split("/")[-1]), "text": "", "links": [], "photo": None})
+            self.depth = 0
+        if not self.posts:
+            return
+        post = self.posts[-1]
+        if "tgme_widget_message_photo_wrap" in classes:
+            found = re.search(r"background-image:url\('([^']+)'\)", a.get("style") or "")
+            if found:
+                post["photo"] = found.group(1)
+        if self.depth:
+            if tag == "br":
+                post["text"] += "\n"
+            if tag == "a" and (a.get("href") or "").startswith("http"):
+                post["links"].append(a["href"])
+            if tag == "div":
+                self.depth += 1
+        elif tag == "div" and "tgme_widget_message_text" in classes:
+            self.depth = 1
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.depth:
+            self.depth -= 1
+
+    def handle_data(self, data):
+        if self.depth:
+            self.posts[-1]["text"] += data
+
+
+def host_in(url, domains):
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def expand(url):
+    """Follow short links to the store page. Returns None if it is not a known store."""
+    for _ in range(4):
+        wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("url")
+        if wrapped and wrapped[0].startswith("http") and not host_in(url, STORES):
+            url = wrapped[0]
+            continue
+        if not host_in(url, SHORTENERS):
+            break
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                final = response.geturl()
+        except urllib.error.HTTPError as error:
+            final = error.url
+        except (urllib.error.URLError, TimeoutError):
+            return None
+        if final == url:
+            break
+        url = final
+    return url if host_in(url, STORES) else None
+
+
+def clean(url):
+    """Remove the other channel's affiliate tags."""
+    parts = urllib.parse.urlsplit(url)
+    if host_in(url, ["amazon.in"]):
+        product = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", parts.path)
+        if product:
+            return f"https://www.amazon.in/dp/{product.group(1)}"
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+             if k.lower() not in THEIR_TAGS and not k.lower().startswith("utm_")]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query), fragment=""))
+
+
+def convert(url):
+    request = urllib.request.Request(
+        "https://developers.cuelinks.com/pub_api/v3/links/convert",
+        data=json.dumps({"url": url, "shorten": True}).encode(),
+        headers={"Authorization": f"Token {os.environ['CUELINKS_API_KEY']}",
+                 "Content-Type": "application/json", "User-Agent": "deals-bot/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.load(response)["data"]
+    return (data.get("short_url") or data["tracking_url"]) if data.get("affiliated") else None
+
+
+def build(post):
+    """New message text, or None if any store link can't earn for you."""
+    found = [u.rstrip(").,") for u in URL_RE.findall(post["text"])] + post["links"]
+    links, amazon = [], False
+    for url in dict.fromkeys(found):
+        if host_in(url, ["t.me", "telegram.me", "whatsapp.com"]):
+            continue
+        store_url = expand(url)
+        mine = convert(clean(store_url)) if store_url else None
+        if not mine:
+            return None
+        amazon = amazon or host_in(store_url, ["amazon.in"])
+        if mine not in links:
+            links.append(mine)
+    if not links:
+        return None
+    lines = []
+    for line in post["text"].splitlines():
+        line = URL_RE.sub("", line).strip()
+        # drop their promos, and prices on Amazon deals (Amazon only allows prices from its API)
+        if not line or re.search(r"@[A-Za-z]\w{3,}|\bjoin\b", line, re.I) or (amazon and PRICE_RE.search(line)):
+            continue
+        lines.append(line)
+    body = "\n".join(lines)[:700] or "🔥 Deal"
+    return "\n".join([body, ""] + [f"👉 {u}" for u in links] + ["", DISCLOSURE])
+
+
+def telegram(method, **fields):
+    data = urllib.parse.urlencode(fields).encode()
+    url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/{method}"
+    urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30).close()
+
+
+def send(text, photo):
+    chat = os.environ["TELEGRAM_CHANNEL"]
+    if photo and len(text) <= 1024:
+        try:
+            return telegram("sendPhoto", chat_id=chat, photo=photo, caption=text)
+        except urllib.error.HTTPError:
+            pass
+    telegram("sendMessage", chat_id=chat, text=text)
+
+
+def fetch_posts():
+    request = urllib.request.Request(f"https://t.me/s/{SOURCE}", headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        page = ChannelPage()
+        page.feed(response.read().decode("utf-8"))
+    return sorted(page.posts, key=lambda p: p["id"])
+
+
+def main():
+    posts = fetch_posts()
+    if not posts:
+        raise SystemExit("No posts found. Check SOURCE, and that the channel is public.")
+    if not STATE_FILE.exists():
+        STATE_FILE.write_text(json.dumps(posts[-1]["id"]))
+        print("First run: will copy deals posted from now on.")
+        return
+    last, sent = json.loads(STATE_FILE.read_text()), 0
+    for post in (p for p in posts if p["id"] > last):
+        if sent >= MAX_POSTS:
+            break
+        text = build(post)
+        if text:
+            send(text, post["photo"])
+            sent += 1
+            print("Copied post", post["id"])
+        else:
+            print("Skipped post", post["id"], "(no link that can earn for you)")
+        STATE_FILE.write_text(json.dumps(post["id"]))
+
+
+if __name__ == "__main__":
+    main()
