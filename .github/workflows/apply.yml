@@ -1,0 +1,11 @@
+name: Apply to campaigns
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python apply_campaigns.py
+        env:
+          CUELINKS_API_KEY: ${{ secrets.CUELINKS_API_KEY }}
