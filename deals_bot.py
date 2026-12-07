@@ -11,7 +11,7 @@ STATE_FILE = Path("posted.json")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # Settings you can change
-MAX_POSTS = 1            # posts per run
+MAX_POSTS = 3            # posts per run
 MIN_PERCENT_OFF = 0      # skip offers with a known discount below this
 KEYWORDS = []            # e.g. ["headphone", "shoes"]; empty = everything
 CATEGORIES = ['Baby & Kids', 'Books', 'Credit Card', 'Electronics', 'Fashion', 'Finance', 'Food & Grocery', 'Grocery & Food', 'Health & Beauty', 'Home & Kitchen', 'Mobiles', 'Sports', 'Travel']   # exact category names; empty = all
