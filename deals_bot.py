@@ -14,7 +14,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 MAX_POSTS = 1            # posts per run
 MIN_PERCENT_OFF = 0      # skip offers with a known discount below this
 KEYWORDS = []            # e.g. ["headphone", "shoes"]; empty = everything
-CATEGORIES = ["Health & Beauty"]   # exact category names; empty = all
+CATEGORIES = ['Baby & Kids', 'Books', 'Credit Card', 'Electronics', 'Fashion', 'Finance', 'Food & Grocery', 'Grocery & Food', 'Health & Beauty', 'Home & Kitchen', 'Mobiles', 'Sports', 'Travel']   # exact category names; empty = all
 DISCLOSURE = "Affiliate link: we may earn a commission."
 
 
