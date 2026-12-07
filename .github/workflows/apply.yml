@@ -1,5 +1,7 @@
 name: Apply to campaigns
 on:
+  schedule:
+    - cron: "30 3 * * *"   # daily, about 9 am IST
   workflow_dispatch:
 jobs:
   apply:
