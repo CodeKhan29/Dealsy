@@ -8,7 +8,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCE = "PUT_CHANNEL_USERNAME_HERE"   # without @
+SOURCE = "dealsvelocity"   # without @
 MAX_POSTS = 3                          # per run
 STATE_FILE = Path("copy_state.json")
 DISCLOSURE = "Affiliate link: we may earn a commission."
