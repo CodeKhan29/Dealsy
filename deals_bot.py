@@ -42,7 +42,24 @@ def wanted(offer, posted, today):
     text = f"{offer.get('title', '')} {offer.get('campaign_name', '')}".lower()
     return not KEYWORDS or any(word.lower() in text for word in KEYWORDS)
 
+def allowed_campaigns(api_key):
+    """IDs of Indian campaigns you can earn from."""
+    base = OFFERS_URL.replace("/offers", "")
+    headers = {"Authorization": f"Token {api_key}", "User-Agent": "deals-bot/1.0"}
 
+    def get(path):
+        return get_json(urllib.request.Request(base + path, headers=headers))
+
+    india = next(c["id"] for c in get("/countries")["data"] if c["iso"] == "IN")
+    ids = set()
+    for status in ("open", "approved"):
+        page = 1
+        while page:
+            result = get(f"/campaigns?country_id={india}&access_status={status}&per_page=500&page={page}")
+            ids.update(c["id"] for c in result["data"])
+            page = result["meta"]["next_page"]
+    return ids
+    
 def format_post(offer):
     store = offer.get("campaign_name") or "Deal"
     lines = [f"🔥 {store}", offer["title"]]
@@ -70,7 +87,9 @@ def main():
     posted = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else []
     today = datetime.now(IST).date().isoformat()
 
-    fresh = [o for o in fetch_offers(api_key) if wanted(o, set(posted), today)]
+    allowed = allowed_campaigns(api_key)
+    fresh = [o for o in fetch_offers(api_key)
+             if o["campaign_id"] in allowed and wanted(o, set(posted), today)]
     for offer in fresh[:MAX_POSTS]:
         send(token, chat_id, format_post(offer))
         posted.append(offer["id"])
