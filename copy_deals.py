@@ -121,7 +121,7 @@ def build(post):
         if host_in(url, ["t.me", "telegram.me", "whatsapp.com"]):
             continue
         store_url = expand(url)
-        mine = convert(clean(store_url)) if store_url else None
+        mine = (earnkaro(clean(store_url)) or convert(clean(store_url))) if store_url else None
         if not mine:
             return None
         amazon = amazon or host_in(store_url, ["amazon.in"])
