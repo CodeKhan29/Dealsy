@@ -22,6 +22,7 @@ jobs:
           CUELINKS_API_KEY: ${{ secrets.CUELINKS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
+          EARNKARO_API_KEY: ${{ secrets.EARNKARO_API_KEY }}
       - name: Remember what was posted
         if: always()
         run: |
