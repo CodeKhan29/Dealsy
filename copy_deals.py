@@ -73,7 +73,7 @@ def expand(url):
         if wrapped and wrapped[0].startswith("http") and not host_in(url, STORES):
             url = wrapped[0]
             continue
-        if not host_in(url, SHORTENERS):
+        if host_in(url, STORES):
             break
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -121,6 +121,7 @@ def build(post):
         if host_in(url, ["t.me", "telegram.me", "whatsapp.com"]):
             continue
         store_url = expand(url)
+        print("Link:", url, "->", store_url)
         mine = (earnkaro(clean(store_url)) or convert(clean(store_url))) if store_url else None
         if not mine:
             return None
