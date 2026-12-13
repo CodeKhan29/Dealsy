@@ -13,7 +13,7 @@ SOURCES = ["IHDBroadcast", "Deals_Point"]
 MAX_AGE_MINUTES = 60                  
 MAX_POSTS = 3                          
 STATE_FILE = Path("copy_state.json")
-DISCLOSURE = "Affiliate link: we may earn a commission."
+DISCLOSURE = ""
 # Links to these are ignored. Every other link is sent for conversion.
 BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "whatsapp.com",
            "instagram.com", "facebook.com", "fb.com", "youtube.com", "youtu.be",
