@@ -9,11 +9,12 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCES = ["IHDBroadcast", "Deals_Point"]  
+SOURCES = ["IHDBroadcast", "Deals_Point"]   
 MAX_AGE_MINUTES = 60                  
-MAX_POSTS = 3                          
+MAX_POSTS = 3                        
 STATE_FILE = Path("copy_state.json")
 DISCLOSURE = ""
+STRIP_AMAZON_PRICES = False             
 # Links to these are ignored. Every other link is sent for conversion.
 BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "whatsapp.com",
            "instagram.com", "facebook.com", "fb.com", "youtube.com", "youtu.be",
@@ -26,22 +27,28 @@ SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in"
 THEIR_TAGS = {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_", "affid", "affextparam1",
               "affextparam2", "affiliate_id", "aff_id", "subid", "clickid"}
 URL_RE = re.compile(r"https?://\S+")
+TOKEN_RE = re.compile("(\\d+)")      # marks where a link sat in the original post
+PRICE_SUB = re.compile(r"(?:₹|Rs\.?|INR)\s?[\d,]+(?:\.\d+)?(?:/-)?|@\s?\d{2,}", re.I)
+AMAZON_HOSTS = ["amazon.in", "amzn.to", "amzn.in"]
 PRICE_RE = re.compile(r"₹|\bRs\.?\s?\d|\bINR\b|@\s?\d{2,}", re.I)
 
 
 class ChannelPage(HTMLParser):
-    """Collects posts (id, text, links, photo) from https://t.me/s/<channel>."""
+    """Collects posts from https://t.me/s/<channel>.
+    post["text"] is the visible text. post["marked"] is the same text, but every link is replaced by a
+    marker, so the links can later be swapped in place."""
 
     def __init__(self):
         super().__init__()
-        self.posts, self.depth = [], 0
+        self.posts, self.depth, self.anchor = [], 0, None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         classes = (a.get("class") or "").split()
         if a.get("data-post"):
-            self.posts.append({"id": int(a["data-post"].split("/")[-1]), "text": "", "links": [], "photo": None, "time": None})
-            self.depth = 0
+            self.posts.append({"id": int(a["data-post"].split("/")[-1]), "text": "", "marked": "",
+                               "links": [], "photo": None, "time": None})
+            self.depth, self.anchor = 0, None
         if not self.posts:
             return
         post = self.posts[-1]
@@ -54,20 +61,32 @@ class ChannelPage(HTMLParser):
         if self.depth:
             if tag == "br":
                 post["text"] += "\n"
+                post["marked"] += "\n"
             if tag == "a" and (a.get("href") or "").startswith("http"):
                 post["links"].append(a["href"])
+                self.anchor = {"n": len(post["links"]) - 1, "label": ""}
             if tag == "div":
                 self.depth += 1
         elif tag == "div" and "tgme_widget_message_text" in classes:
             self.depth = 1
 
     def handle_endtag(self, tag):
+        if tag == "a" and self.anchor and self.posts:
+            label = self.anchor["label"].strip()
+            shows_url = not label or label.startswith(("http", "www.")) or (
+                " " not in label and "." in label and "/" in label)
+            self.posts[-1]["marked"] += ("" if shows_url else label + " ") + f"{self.anchor['n']}"
+            self.anchor = None
         if tag == "div" and self.depth:
             self.depth -= 1
 
     def handle_data(self, data):
         if self.depth:
             self.posts[-1]["text"] += data
+            if self.anchor:
+                self.anchor["label"] += data
+            else:
+                self.posts[-1]["marked"] += data
 
 
 def host_in(url, domains):
@@ -158,40 +177,96 @@ def earnkaro(url):
     return found.group(0)
 
 
+def convert_link(url):
+    """Returns ("ok", your_link, is_amazon), ("blocked", None, False) or ("failed", None, False)."""
+    if host_in(url, BLOCKED):
+        return "blocked", None, False
+    mine, store_url = earnkaro(url), None   # EarnKaro takes short links as they are
+    if not mine:
+        store_url = expand(url)
+        if host_in(store_url, BLOCKED):
+            return "blocked", None, False
+        mine = convert(clean(store_url))
+    if not mine:
+        print("Dropped link (EarnKaro and Cuelinks both failed):", url)
+        return "failed", None, False
+    return "ok", mine, host_in(store_url or url, AMAZON_HOSTS)
+
+
 def build(post):
-    """New message text with your links. Links that can't be converted are dropped; None if none work."""
-    lowered = post["text"].lower()
-    if any(re.search(r"\b" + re.escape(w) + r"\b", lowered) for w in SPAM_WORDS):
+    """The post with every link swapped for yours, kept where it was in the original.
+    Links that can't be converted are dropped together with the deal text that belongs to them.
+    Returns None if no link could be converted."""
+    plain = post["text"]
+    if any(re.search(r"\b" + re.escape(w) + r"\b", plain.lower()) for w in SPAM_WORDS):
         print("Skipped as spam:", post["id"])
         return None
-    found = [u.rstrip(").,") for u in URL_RE.findall(post["text"])] + post["links"]
-    links, amazon = [], False
-    for url in dict.fromkeys(found):
-        if host_in(url, BLOCKED):
-            continue
-        mine, store_url = earnkaro(url), None   # EarnKaro takes short links as they are
-        if not mine:
-            store_url = expand(url)
-            if host_in(store_url, BLOCKED):
+    text = post.get("marked") or plain
+    use_markers = bool(TOKEN_RE.search(text))
+    cache = {}
+
+    def resolve(url):
+        if url not in cache:
+            cache[url] = convert_link(url)
+        return cache[url]
+
+    def render(line):
+        """Line with links replaced, and the status of each link found in it."""
+        statuses = []
+
+        def swap_marker(match):
+            index = int(match.group(1))
+            status = resolve(post["links"][index]) if index < len(post["links"]) else ("blocked", None, False)
+            statuses.append(status)
+            return status[1] or ""
+
+        def swap_url(match):
+            raw = match.group(0)
+            url = raw.rstrip(").,")
+            status = resolve(url)
+            statuses.append(status)
+            return (status[1] or "") + raw[len(url):]
+
+        pattern, swap = (TOKEN_RE, swap_marker) if use_markers else (URL_RE, swap_url)
+        return pattern.sub(swap, line), statuses
+
+    kept_blocks, any_ok = [], False
+    for block in re.split(r"\n\s*\n", text.strip()):
+        rows = []
+        for line in block.split("\n"):
+            rendered, statuses = render(line)
+            rows.append((rendered, statuses))
+        kinds = [{s[0] for s in statuses} for _, statuses in rows]
+        link_rows = [i for i, k in enumerate(kinds) if k & {"ok", "failed"}]
+        if len(link_rows) <= 1:       # one deal per block: drop the whole block if its link failed
+            if any("failed" in k for k in kinds):
                 continue
-            mine = convert(clean(store_url))
-        if not mine:
-            print("Dropped link (EarnKaro and Cuelinks both failed):", url)
-            continue
-        amazon = amazon or host_in(store_url or url, ["amazon.in", "amzn.to", "amzn.in"])
-        if mine not in links:
-            links.append(mine)
-    if not links:
+            drop = set()
+        else:                          # several deals in one block: drop only the lines that failed
+            drop = {i for i in link_rows if "failed" in kinds[i]}
+        amazon = any(st[0] == "ok" and st[2] for _, sts in rows for st in sts)
+        lines = []
+        for i, (line, statuses) in enumerate(rows):
+            has_ok = any(st[0] == "ok" for st in statuses)
+            if i in drop or (statuses and not has_ok):
+                continue
+            if has_ok:
+                line = re.sub(r"@[A-Za-z]\w{3,}", "", line)
+                if amazon and STRIP_AMAZON_PRICES:
+                    line = PRICE_SUB.sub("", line)
+            elif re.search(r"@[A-Za-z]\w{3,}|\bjoin\b", line, re.I) or (
+                    amazon and STRIP_AMAZON_PRICES and PRICE_RE.search(line)):
+                continue
+            line = re.sub(r"[ \t]{2,}", " ", line).strip()
+            if re.search(r"[^\W_]", line) or "http" in line:   # skip lines left with only symbols
+                lines.append(line)
+                any_ok = any_ok or has_ok
+        if lines:
+            kept_blocks.append("\n".join(lines))
+    if not any_ok:
         return None
-    lines = []
-    for line in post["text"].splitlines():
-        line = URL_RE.sub("", line).strip()
-        # drop their promos, and prices on Amazon deals (Amazon only allows prices from its API)
-        if not line or re.search(r"@[A-Za-z]\w{3,}|\bjoin\b", line, re.I) or (amazon and PRICE_RE.search(line)):
-            continue
-        lines.append(line)
-    body = "\n".join(lines)[:700] or "🔥 Deal"
-    return "\n".join([body, ""] + [f"👉 {u}" for u in links] + ["", DISCLOSURE])
+    result = "\n\n".join(kept_blocks)[:3800]
+    return result + ("\n\n" + DISCLOSURE if DISCLOSURE else "")
 
 
 def telegram(method, **fields):
