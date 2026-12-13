@@ -17,7 +17,7 @@ BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "what
            "twitter.com", "x.com", "linkedin.com"]
 # Posts containing these words are skipped completely
 SPAM_WORDS = ["casino", "betting", "satta", "rummy", "dream11", "loan", "crypto",
-              "trading signal", "earn money", "work from home", "investment plan"]
+              "trading signal", "earn money", "work from home", "investment plan", "4rabet"]
 SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in", "bit.ly",
               "cutt.ly", "tinyurl.com", "clnk.in", "linksredirect.com", "ekaro.in", "bitli.in"]
 THEIR_TAGS = {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_", "affid", "affextparam1",
