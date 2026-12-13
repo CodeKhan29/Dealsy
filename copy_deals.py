@@ -10,7 +10,7 @@ from pathlib import Path
 SOURCE = "Deals_Point"   # without @
 MAX_POSTS = 5                          # per run
 STATE_FILE = Path("copy_state.json")
-DISCLOSURE = "Affiliate link: we may earn a commission."
+DISCLOSURE = ""
 STORES = ["amazon.in", "flipkart.com", "myntra.com", "ajio.com", "nykaa.com",
           "nykaafashion.com", "meesho.com", "tatacliq.com", "croma.com"]
 SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in", "bit.ly",
