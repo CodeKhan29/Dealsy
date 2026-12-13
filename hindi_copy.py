@@ -16,7 +16,7 @@ STATE_FILE = Path("hindi_state.json")
 MAX_POSTS = 5                                  # per run
 MAX_AGE_MINUTES = 0                            # 0 = copy every post, however old
 base.MAX_AGE_MINUTES = MAX_AGE_MINUTES
-HI_DISCLOSURE = "एफिलिएट लिंक: हम कमीशन कमा सकते हैं।"   # "" to leave it out
+HI_DISCLOSURE = ""  
 PREFIXES = {                                    # fixed labels from the offers posts; codes stay untouched
     "Deal price:": "डील कीमत:",
     "Code:": "कोड:",
