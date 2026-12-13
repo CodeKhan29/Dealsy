@@ -1,16 +1,19 @@
+"""Reposts deals from a partner's public channel (with their permission) using your affiliate links."""
 import json
 import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCES = ["Deals_Point", "IHDBroadcast"]  
-MAX_POSTS = 3                          # per channel, per run
+SOURCES = ["IHDBroadcast", "Deals_Point"]  
+MAX_AGE_MINUTES = 60                  
+MAX_POSTS = 3                          
 STATE_FILE = Path("copy_state.json")
-DISCLOSURE = ""
+DISCLOSURE = "Affiliate link: we may earn a commission."
 # Links to these are ignored. Every other link is sent for conversion.
 BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "whatsapp.com",
            "instagram.com", "facebook.com", "fb.com", "youtube.com", "youtu.be",
@@ -37,11 +40,13 @@ class ChannelPage(HTMLParser):
         a = dict(attrs)
         classes = (a.get("class") or "").split()
         if a.get("data-post"):
-            self.posts.append({"id": int(a["data-post"].split("/")[-1]), "text": "", "links": [], "photo": None})
+            self.posts.append({"id": int(a["data-post"].split("/")[-1]), "text": "", "links": [], "photo": None, "time": None})
             self.depth = 0
         if not self.posts:
             return
         post = self.posts[-1]
+        if tag == "time" and a.get("datetime") and not post["time"]:
+            post["time"] = a["datetime"]
         if "tgme_widget_message_photo_wrap" in classes:
             found = re.search(r"background-image:url\('([^']+)'\)", a.get("style") or "")
             if found:
@@ -205,6 +210,16 @@ def send(text, photo):
     telegram("sendMessage", chat_id=chat, text=text)
 
 
+def too_old(post):
+    if not MAX_AGE_MINUTES or not post.get("time"):
+        return False
+    try:
+        posted = datetime.fromisoformat(post["time"])
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - posted > timedelta(minutes=MAX_AGE_MINUTES)
+
+
 def fetch_posts(source):
     request = urllib.request.Request(f"https://t.me/s/{source}", headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -235,6 +250,11 @@ def main():
         for post in (p for p in posts if p["id"] > state[source]):
             if sent >= MAX_POSTS:
                 break
+            if too_old(post):
+                print(f"[{source}] skipped post", post["id"], "(older than", MAX_AGE_MINUTES, "minutes)")
+                state[source] = post["id"]
+                STATE_FILE.write_text(json.dumps(state))
+                continue
             text = build(post)
             if text:
                 send(text, post["photo"])
