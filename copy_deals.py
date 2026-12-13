@@ -7,12 +7,17 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCE = "Deals_Point"   # without @
-MAX_POSTS = 5                          # per run
+SOURCE = "PUT_CHANNEL_USERNAME_HERE"   # without @
+MAX_POSTS = 3                          # per run
 STATE_FILE = Path("copy_state.json")
-DISCLOSURE = ""
-STORES = ["amazon.in", "flipkart.com", "myntra.com", "ajio.com", "nykaa.com",
-          "nykaafashion.com", "meesho.com", "tatacliq.com", "croma.com"]
+DISCLOSURE = "Affiliate link: we may earn a commission."
+# Links to these are ignored. Every other link is sent for conversion.
+BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "whatsapp.com",
+           "instagram.com", "facebook.com", "fb.com", "youtube.com", "youtu.be",
+           "twitter.com", "x.com", "linkedin.com"]
+# Posts containing these words are skipped completely
+SPAM_WORDS = ["casino", "betting", "satta", "rummy", "dream11", "loan", "crypto",
+              "trading signal", "earn money", "work from home", "investment plan"]
 SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in", "bit.ly",
               "cutt.ly", "tinyurl.com", "clnk.in", "linksredirect.com", "ekaro.in", "bitli.in"]
 THEIR_TAGS = {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_", "affid", "affextparam1",
@@ -66,35 +71,33 @@ def host_in(url, domains):
 
 
 def expand(url):
-    """Follow short links to the store page. Returns None if it is not a known store."""
+    """Follow short links to the real page. Any store is fine."""
     for _ in range(4):
         wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("url")
-        if wrapped and wrapped[0].startswith("http") and not host_in(url, STORES):
+        if wrapped and wrapped[0].startswith("http") and host_in(url, SHORTENERS):
             url = wrapped[0]
             continue
-        if host_in(url, STORES):
-            return url
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(request, timeout=30) as response:
-                final, status = response.geturl(), response.status
+                final = response.geturl()
                 page = response.read(500000).decode("utf-8", "ignore")
         except urllib.error.HTTPError as error:
-            final, status, page = error.url, error.code, ""
+            final, page = error.url, ""
         except (urllib.error.URLError, TimeoutError) as error:
             print("Could not open", url, error)
-            return None
+            return url
         if final != url:
             url = final
             continue
         # Some short links show an in-between page: look for a Myntra product address in it
-        page = urllib.parse.unquote(page.replace("\\u002F", "/").replace("\\/", "/"))
-        product = re.search(r"https?://(?:www\.)?myntra\.com/[^\s\"'<>?&]*?\d{5,}(?:/buy)?", page)
-        if product:
-            return product.group(0)
-        print("Stopped at", url, "status", status, "page size", len(page))
-        return None
-    return url if host_in(url, STORES) else None
+        if not host_in(url, ["myntra.com"]):
+            page = urllib.parse.unquote(page.replace("\\u002F", "/").replace("\\/", "/"))
+            product = re.search(r"https?://(?:www\.)?myntra\.com/[^\s\"'<>?&]*?\d{5,}(?:/buy)?", page)
+            if product:
+                return product.group(0)
+        return url
+    return url
 
 
 def clean(url):
@@ -116,8 +119,12 @@ def convert(url):
         headers={"Authorization": f"Token {os.environ['CUELINKS_API_KEY']}",
                  "Content-Type": "application/json", "User-Agent": "deals-bot/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.load(response)["data"]
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.load(response)["data"]
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as error:
+        print("Cuelinks failed:", error)
+        return None
     return (data.get("short_url") or data["tracking_url"]) if data.get("affiliated") else None
 
 
@@ -148,15 +155,21 @@ def earnkaro(url):
 
 def build(post):
     """New message text with your links. Links that can't be converted are dropped; None if none work."""
+    lowered = post["text"].lower()
+    if any(re.search(r"\b" + re.escape(w) + r"\b", lowered) for w in SPAM_WORDS):
+        print("Skipped as spam:", post["id"])
+        return None
     found = [u.rstrip(").,") for u in URL_RE.findall(post["text"])] + post["links"]
     links, amazon = [], False
     for url in dict.fromkeys(found):
-        if host_in(url, ["t.me", "telegram.me", "whatsapp.com"]):
+        if host_in(url, BLOCKED):
             continue
         mine, store_url = earnkaro(url), None   # EarnKaro takes short links as they are
         if not mine:
             store_url = expand(url)
-            mine = convert(clean(store_url)) if store_url else None
+            if host_in(store_url, BLOCKED):
+                continue
+            mine = convert(clean(store_url))
         if not mine:
             print("Dropped link (EarnKaro and Cuelinks both failed):", url)
             continue
