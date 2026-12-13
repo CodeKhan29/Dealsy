@@ -1,4 +1,3 @@
-"""Reposts deals from a partner's public channel (with their permission) using your affiliate links."""
 import json
 import os
 import re
@@ -8,8 +7,8 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCE = "dealsvelocity"   # without @
-MAX_POSTS = 3                          # per run
+SOURCE = "Deals_Point"   # without @
+MAX_POSTS = 5                          # per run
 STATE_FILE = Path("copy_state.json")
 DISCLOSURE = "Affiliate link: we may earn a commission."
 STORES = ["amazon.in", "flipkart.com", "myntra.com", "ajio.com", "nykaa.com",
@@ -74,18 +73,27 @@ def expand(url):
             url = wrapped[0]
             continue
         if host_in(url, STORES):
-            break
+            return url
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(request, timeout=30) as response:
-                final = response.geturl()
+                final, status = response.geturl(), response.status
+                page = response.read(500000).decode("utf-8", "ignore")
         except urllib.error.HTTPError as error:
-            final = error.url
-        except (urllib.error.URLError, TimeoutError):
+            final, status, page = error.url, error.code, ""
+        except (urllib.error.URLError, TimeoutError) as error:
+            print("Could not open", url, error)
             return None
-        if final == url:
-            break
-        url = final
+        if final != url:
+            url = final
+            continue
+        # Some short links show an in-between page: look for a Myntra product address in it
+        page = urllib.parse.unquote(page.replace("\\u002F", "/").replace("\\/", "/"))
+        product = re.search(r"https?://(?:www\.)?myntra\.com/[^\s\"'<>?&]*?\d{5,}(?:/buy)?", page)
+        if product:
+            return product.group(0)
+        print("Stopped at", url, "status", status, "page size", len(page))
+        return None
     return url if host_in(url, STORES) else None
 
 
@@ -113,19 +121,46 @@ def convert(url):
     return (data.get("short_url") or data["tracking_url"]) if data.get("affiliated") else None
 
 
+def earnkaro(url):
+    """Backup converter, used when Cuelinks can't earn from a link."""
+    key = os.environ.get("EARNKARO_API_KEY")
+    if not key:
+        return None
+    request = urllib.request.Request(
+        "https://ekaro-api.affiliaters.in/api/converter/public",
+        data=json.dumps({"deal": url, "convert_option": "convert_only"}).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                 "User-Agent": "deals-bot/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.load(response)
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        print("EarnKaro failed:", error)
+        return None
+    text = result.get("data")
+    found = URL_RE.search(text) if result.get("success") and isinstance(text, str) else None
+    if not found or found.group(0) == url:
+        print("EarnKaro did not convert:", str(result)[:300])
+        return None
+    return found.group(0)
+
+
 def build(post):
-    """New message text, or None if any store link can't earn for you."""
+    """New message text with your links. Links that can't be converted are dropped; None if none work."""
     found = [u.rstrip(").,") for u in URL_RE.findall(post["text"])] + post["links"]
     links, amazon = [], False
     for url in dict.fromkeys(found):
         if host_in(url, ["t.me", "telegram.me", "whatsapp.com"]):
             continue
-        store_url = expand(url)
-        print("Link:", url, "->", store_url)
-        mine = (earnkaro(clean(store_url)) or convert(clean(store_url))) if store_url else None
+        mine, store_url = earnkaro(url), None   # EarnKaro takes short links as they are
         if not mine:
-            return None
-        amazon = amazon or host_in(store_url, ["amazon.in"])
+            store_url = expand(url)
+            mine = convert(clean(store_url)) if store_url else None
+        if not mine:
+            print("Dropped link (EarnKaro and Cuelinks both failed):", url)
+            continue
+        amazon = amazon or host_in(store_url or url, ["amazon.in", "amzn.to", "amzn.in"])
         if mine not in links:
             links.append(mine)
     if not links:
