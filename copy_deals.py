@@ -7,17 +7,17 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-SOURCE = "PUT_CHANNEL_USERNAME_HERE"   # without @
-MAX_POSTS = 3                          # per run
+SOURCES = ["Deals_Point", "IHDBroadcast"]  
+MAX_POSTS = 3                          # per channel, per run
 STATE_FILE = Path("copy_state.json")
-DISCLOSURE = "Affiliate link: we may earn a commission."
+DISCLOSURE = ""
 # Links to these are ignored. Every other link is sent for conversion.
 BLOCKED = ["t.me", "telegram.me", "telegram.dog", "telegram.org", "wa.me", "whatsapp.com",
            "instagram.com", "facebook.com", "fb.com", "youtube.com", "youtu.be",
            "twitter.com", "x.com", "linkedin.com"]
 # Posts containing these words are skipped completely
 SPAM_WORDS = ["casino", "betting", "satta", "rummy", "dream11", "loan", "crypto",
-              "trading signal", "earn money", "work from home", "investment plan", "4rabet"]
+              "trading signal", "earn money", "work from home", "investment plan"]
 SHORTENERS = ["amzn.to", "amzn.in", "fkrt.it", "fkrt.cc", "myntr.it", "ajiio.in", "bit.ly",
               "cutt.ly", "tinyurl.com", "clnk.in", "linksredirect.com", "ekaro.in", "bitli.in"]
 THEIR_TAGS = {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_", "affid", "affextparam1",
@@ -205,8 +205,8 @@ def send(text, photo):
     telegram("sendMessage", chat_id=chat, text=text)
 
 
-def fetch_posts():
-    request = urllib.request.Request(f"https://t.me/s/{SOURCE}", headers={"User-Agent": "Mozilla/5.0"})
+def fetch_posts(source):
+    request = urllib.request.Request(f"https://t.me/s/{source}", headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=30) as response:
         page = ChannelPage()
         page.feed(response.read().decode("utf-8"))
@@ -214,25 +214,36 @@ def fetch_posts():
 
 
 def main():
-    posts = fetch_posts()
-    if not posts:
-        raise SystemExit("No posts found. Check SOURCE, and that the channel is public.")
-    if not STATE_FILE.exists():
-        STATE_FILE.write_text(json.dumps(posts[-1]["id"]))
-        print("First run: will copy deals posted from now on.")
-        return
-    last, sent = json.loads(STATE_FILE.read_text()), 0
-    for post in (p for p in posts if p["id"] > last):
-        if sent >= MAX_POSTS:
-            break
-        text = build(post)
-        if text:
-            send(text, post["photo"])
-            sent += 1
-            print("Copied post", post["id"])
-        else:
-            print("Skipped post", post["id"], "(no link that can earn for you)")
-        STATE_FILE.write_text(json.dumps(post["id"]))
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    if not isinstance(state, dict):          # older single-channel file
+        state = {SOURCES[0]: state}
+    for source in SOURCES:
+        try:
+            posts = fetch_posts(source)
+        except (urllib.error.URLError, TimeoutError) as error:
+            print(f"[{source}] could not be read:", error)
+            continue
+        if not posts:
+            print(f"[{source}] no posts found. Check the username, and that the channel is public.")
+            continue
+        if source not in state:
+            state[source] = posts[-1]["id"]
+            STATE_FILE.write_text(json.dumps(state))
+            print(f"[{source}] first run: will copy deals posted from now on.")
+            continue
+        sent = 0
+        for post in (p for p in posts if p["id"] > state[source]):
+            if sent >= MAX_POSTS:
+                break
+            text = build(post)
+            if text:
+                send(text, post["photo"])
+                sent += 1
+                print(f"[{source}] copied post", post["id"])
+            else:
+                print(f"[{source}] skipped post", post["id"], "(no link that can earn for you)")
+            state[source] = post["id"]
+            STATE_FILE.write_text(json.dumps(state))
 
 
 if __name__ == "__main__":
